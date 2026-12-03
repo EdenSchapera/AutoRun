@@ -1,0 +1,9 @@
+{
+  "position_scale_px": 60.0,
+  "relative_length_scale": 0.4,
+  "length_floor_px": 10.0,
+  "position_weight": 0.7,
+  "maximum_displacement_px": 120.0,
+  "minimum_match_score": 0.45,
+  "ambiguity_margin": 0.10
+}
