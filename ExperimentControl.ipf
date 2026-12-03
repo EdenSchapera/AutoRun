@@ -445,7 +445,7 @@ Function ExC_SetVoltageChecked(voltage)
         return ExC_Fail("Requested voltage outside 0-300 V.")
     endif
     setV2(voltage)
-    ExC_LiveSleep(0.5)
+    ExC_LiveSleep(2)
     Variable actual = getV2()
     Printf "Voltage requested: %.3f V\r", voltage
     Printf "Voltage readback:  %.3f V\r", actual
