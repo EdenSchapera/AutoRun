@@ -36,6 +36,8 @@ def load_settings(path=SETTINGS_PATH, *, allow_stale=False):
     if not allow_stale and mode == "calibrated" and calibrated is not None and calibration is not None:
         if not isinstance(calibration, dict):
             raise ValueError("Invalid calibration metadata; recalibrate the background.")
+        if calibration.get("separation_seconds") is not None:
+            raise ValueError("Old two-frame calibration; recalibrate the background.")
         for key in ("gaussian_sigma", "roi_enabled", "roi_ymin", "roi_ymax"):
             if calibration.get(key) != data[key]:
                 raise ValueError(f"Detection setting {key} changed; recalibrate the background.")

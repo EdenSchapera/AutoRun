@@ -2,14 +2,14 @@
   "gaussian_sigma": 2,
   "threshold_multiplier": 1.5,
   "threshold_mode": "calibrated",
-  "calibrated_threshold": 9.746174158670431,
+  "calibrated_threshold": 225.6211602027707,
   "minimum_area_px": 200,
   "roi_enabled": true,
   "roi_ymin": 570,
   "roi_ymax": 770,
   "calibration": {
-    "calibrated_at": "2026-12-02T22:18:24.739644+00:00",
-    "noise_peak": 7.951067416973119,
+    "calibrated_at": "2026-12-04T22:26:53.137541+00:00",
+    "noise_peak": 204.20105472979154,
     "image_size_xy": [
       1440,
       1080
@@ -19,6 +19,8 @@
     "roi_ymin": 570,
     "roi_ymax": 770,
     "camera": "top",
-    "separation_seconds": 20
+    "duration_seconds": 5.0,
+    "elapsed_seconds": 5.11666667,
+    "frame_count": 39
   }
 }

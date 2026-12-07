@@ -306,35 +306,122 @@ Function ExC_ShowBackground()
     return TrapDisplay_ShowBackground()
 End
 
-// Requires an empty trap. Capture top-camera frames 20 seconds apart,
-// calibrate a fixed detection threshold, and keep the second as the baseline.
-Function ExC_CalibrateBackground()
+// Show the pixelwise maximum residual measured during the last successful
+// threshold calibration (not a single captured frame).
+Function ExC_ShowCalibrationPeak()
+    if (!ExC_Ready())
+        return -1
+    endif
+    return TrapDisplay_ShowCalibrationPeak()
+End
+
+// Requires an empty trap. Average all available snaps over the requested
+// interval and calibrate the fixed threshold from their signed residuals.
+Function ExC_CalibrateBackground([calibrationSeconds])
+    Variable calibrationSeconds
     if (!DataFolderExists("root:TrapSingle"))
         Print "Run ExC_Init(projectFolder) first."
         return -1
+    endif
+    if (ParamIsDefault(calibrationSeconds))
+        calibrationSeconds = 5
     endif
     NVAR/Z topReady = root:TrapSingle:topReady
     if (!NVAR_Exists(topReady) || !topReady)
         return ExC_Fail("Prepare the top camera before empty-trap calibration.")
     endif
+    if (numtype(calibrationSeconds) != 0 || calibrationSeconds <= 0)
+        return ExC_Fail("Background calibration duration must be positive and finite.")
+    endif
     NVAR calibrationReady = root:TrapSingle:calibrationReady
+    NVAR diagnosticReady = root:TrapSingle:calibrationDiagnosticReady
     calibrationReady = 0
-    if (ExC_CaptureRawTop() < 0)
+    diagnosticReady = 0
+    TrapDisplay_RefreshCalibrationPeak()
+    return ExC_CollectBackground(calibrationSeconds, 1)
+End
+
+// Loading refreshes the average without replacing its calibrated threshold.
+Function ExC_RefreshBackground()
+    return ExC_CollectBackground(5, 0)
+End
+
+// Stop live acquisition only once; takeone() then samples as fast as it can.
+// Never use the locked sequence wave as a calibration or analysis input.
+Function ExC_CollectBackground(seconds, calibrate)
+    Variable seconds, calibrate
+    NVAR backgroundReady = root:TrapSingle:backgroundReady
+    NVAR liveRunning = root:TrapSingle:liveRunning
+    Variable resumeMonitor = liveRunning
+    Variable count = 0, failed = 0
+    String failure = ""
+    backgroundReady = 0
+    if (resumeMonitor && ExC_SuspendLiveForSnap() < 0)
         return -1
     endif
-    Duplicate/O root:myImageWave, root:TrapSingle:calibrationBackground
-    ExC_LiveSleep(20)
-    if (ExC_CaptureRawTop() < 0)
+    if (TrapImage_BeginBackgroundCollection(calibrate) < 0)
+        failed = 1
+        failure = "Could not start top-camera background collection."
+    endif
+    Variable startTicks = ticks
+    Variable elapsed = 0
+    if (!failed)
+        do
+            SetDataFolder root:
+            try
+                takeone(); AbortOnRTE
+            catch
+                if (V_AbortCode != -4)
+                    Abort "Experiment cycle interrupted."
+                endif
+                failure = "Top-camera background capture failed: " + GetRTErrMessage()
+                Variable ignored = GetRTError(1)
+                failed = 1
+            endtry
+            if (failed)
+                break
+            endif
+            if (TrapImage_AddBackgroundFrame() < 0)
+                failed = 1
+                failure = "Could not accumulate top-camera background frame."
+                break
+            endif
+            count += 1
+            elapsed = (ticks - startTicks) / 60
+        while (elapsed < seconds)
+        if (!failed && count < 2)
+            failed = 1
+            failure = "Background collection captured fewer than two frames."
+        endif
+        if (!failed && TrapImage_FinishBackgroundCollection(seconds, elapsed, calibrate) < 0)
+            failed = 1
+            failure = "Could not finish the top-camera background average."
+        endif
+    endif
+    if (TrapImage_CancelBackgroundCollection() < 0)
+        failed = 1
+        failure = "Could not clear top-camera background collection state."
+    endif
+    if (resumeMonitor && ExC_ResumeLive() < 0)
+        backgroundReady = 0
+        if (calibrate)
+            NVAR calibrationReady = root:TrapSingle:calibrationReady
+            calibrationReady = 0
+        endif
         return -1
     endif
-    if (TrapImage_CalibrateBackground() < 0)
-        return ExC_Fail("Could not calibrate the empty-trap detection threshold.")
-    endif
-    if (TrapImage_SaveBackground() < 0)
-        calibrationReady = 0
-        return ExC_Fail("Could not save the calibrated empty-trap background.")
+    if (failed)
+        backgroundReady = 0
+        if (calibrate)
+            NVAR calibrationReady = root:TrapSingle:calibrationReady
+            calibrationReady = 0
+        endif
+        return ExC_Fail(failure)
     endif
     TrapDisplay_RefreshBackground()
+    if (calibrate)
+        TrapDisplay_RefreshCalibrationPeak()
+    endif
     return 0
 End
 
@@ -697,14 +784,10 @@ Function ExC_LoadUntilDetected()
     // Clear any tracking history from the previous cycle.
     TrapImage_ResetDetections()
 
-    // Refresh the baseline while the trap is empty after initialization/dump.
-    if (ExC_CaptureRawTop() < 0)
+    // Refresh the averaged baseline while the trap is empty.
+    if (ExC_RefreshBackground() < 0)
         return -1
     endif
-    if (TrapImage_SaveBackground() < 0)
-        return ExC_Fail("Could not save the top-camera background.")
-    endif
-    TrapDisplay_RefreshBackground()
 
     attempts = 0
 
@@ -751,16 +834,12 @@ Function ExC_LoadUntilDetected()
             return ExC_Fail("Could not confirm multiple particles after 10 loading attempts; trap dump commanded.")
         endif
 
-        // Acquire a fresh empty-trap baseline before the next loader pulse.
+        // Average a fresh empty-trap baseline before the next loader pulse.
         SetDataFolder root:
         Print "Loading not confirmed. Trap dump commanded; collecting a new background."
-        if (ExC_CaptureRawTop() < 0)
+        if (ExC_RefreshBackground() < 0)
             return -1
         endif
-        if (TrapImage_SaveBackground() < 0)
-            return ExC_Fail("Could not save the top-camera background before loading.")
-        endif
-        TrapDisplay_RefreshBackground()
         try
             Print "Loading"
             shakePart(); AbortOnRTE

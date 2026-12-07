@@ -31,6 +31,7 @@ Manual stages, in order:
 ExC_Init("C:\path\to\Pack") // dumps, prepares top, calibrates; live stays off
 ExC_StartLiveMonitor() // optional: explicitly enable live monitoring
 ExC_ShowBackground()    // optional: view the latest empty-trap baseline
+ExC_ShowCalibrationPeak() // optional: inspect the largest calibration residual
 ExC_LoadUntilDetected()
 ExC_IsolateUntilOne(40, 2)
 ExC_BalanceUntilMinimum(100) // can dump if a second particle gets too close
@@ -49,17 +50,18 @@ requested frequency and restores 60 Hz;
 tracking; `ExC_CaptureTracked()` verifies another tracked frame; and
 `ExC_MeasureAt(voltage, frames)` adds a mean-diagonal measurement to
 the live voltage plot. Initialize first: `ExC_Init()` prepares the top camera,
-commands a 2-second dump, waits 20 seconds between two empty-trap frames for
-threshold calibration, and saves the second frame as the subtraction baseline.
+commands a 2-second dump, averages empty-trap snaps over five seconds for
+threshold calibration, and saves that average as the subtraction baseline.
 It does not start live monitoring. `ExC_LoadUntilDetected()` requires the top
 camera to be prepared; it will not switch cameras itself. After a side image,
 `ExC_DumpExplicit()` returns to the top camera and recalibrates for the next
 cycle. If you skip that dump, manually prepare the top camera before another
 loading cycle. A successful preparation resumes monitoring if it was enabled.
 Captures for analysis still require a saved background and calibration.
-`ExC_CalibrateBackground()` is also available for diagnostics when the top
+`ExC_CalibrateBackground([calibrationSeconds])` is also available for diagnostics when the top
 camera is prepared and you have independently confirmed that the trap is empty;
-it does not dump the trap itself. Both `ExC_DumpExplicit(seconds)` and
+it defaults to five seconds, accepts a positive finite duration, and does not
+dump the trap itself. Both `ExC_DumpExplicit(seconds)` and
 `ExC_RunCycles(..., dumpSeconds)` accept an optional non-default dump duration.
 Manual side captures require a unique numeric
 image index to avoid overwriting `root:TrapSingle:side_####`.
@@ -76,14 +78,23 @@ top-camera frame exists, side-image capture continues but no top image is saved.
 sequence wave: `TrapSingleLive` always shows the raw feed, and
 `TrapSingleLiveSubtracted` shows the signed current-frame-minus-background
 feed (blank until a valid baseline exists). Analysis and background captures
-always use `takeone()`: if monitoring is on, the controller briefly stops
-streaming, takes the snap, then restarts streaming. The two live windows remain
+use `takeone()`: if monitoring is on, the controller stops streaming, takes
+the snap(s), then restarts streaming. A five-second averaged background
+collection pauses the stream only once, rather than once per sample. The two live windows remain
 open and hold their last frame during each snap, so no analysis frame relies on
 the sequence wave's modification count.
 `ExC_ShowBackground()` opens a separate `TrapSingleBackground` image of the
 most recently saved raw baseline. It updates automatically on the next
 background capture and can stay open while the live views pause for side-camera
-operation. `ExC_StopLiveMonitor()` stops and closes both live views; analysis
+operation. `ExC_ShowCalibrationPeak()` opens `TrapSingleCalibrationPeak`, a
+per-pixel map of the largest blurred positive frame-minus-average residual
+from the last successful threshold calibration; pixels outside the configured
+ROI are blank. The Igor history and
+`root:TrapSingle:calibrationPeakInfo` report the maximum's value, camera
+`(x, y)` coordinate and **1-based calibration frame number**. This map
+combines maxima from different frames; it is not a snapshot of the indicated
+frame. The settings JSON also records `peak_xy` and `peak_frame_index` after
+the next calibration. `ExC_StopLiveMonitor()` stops and closes both live views; analysis
 continues using single-frame snaps. During camera switches, the views remain
 open at their existing size and position, showing their last frame while
 acquisition is stopped. The monitor preference survives a side-camera switch,
@@ -146,13 +157,13 @@ The new `TrapSingleView` window refreshes the top-camera image, configured ROI
 lines, and all detected boxes after each top-camera capture. Boxes are red
 until the singleton target is confirmed; the confirmed target is green.
 At the start of each loading cycle, the top camera refreshes its subtraction
-background before any loader pulse. The raw baseline is saved in
+background with a five-second average before any loader pulse. The averaged baseline is saved in
 `root:TrapSingle:backgroundImage`; top-camera frames are analyzed and displayed
 as signed `current - background` in `root:TrapSingle:subtractedTopImage`,
 including isolation and balance frames. Each loading check takes three frames,
 one second apart, and succeeds only if all three contain more than one
 detected particle. Otherwise, the controller commands a 2-second dump,
-captures a fresh background, then shakes and pulses the loader. It makes up to
+averages a fresh background for five seconds, then shakes and pulses the loader. It makes up to
 ten loader pulses; after an unsuccessful last pulse it dumps before stopping.
 It never dumps after a successful loading check. Command success is not a
 sensor-based confirmation of emptiness; review the saved background if physical
@@ -192,14 +203,18 @@ Igor waves with `trap_bridge.py`; `root:TrapAnalysis:regions` and
 `root:TrapAnalysis:meta` hold the tracked regions and target status.
 Detection-only frames remain in `root:TrapSingle:regions` without track IDs.
 Igor writes `calibrated_threshold` to the detection settings JSON after
-comparing two empty-trap camera frames 20 seconds apart. It blurs the signed
-difference with the configured Gaussian sigma, then sets a fixed positive
-threshold above the brightest difference pixel in the configured ROI, with
-a small margin. Both detection and tracking use this same value instead of
-recalculating a threshold from each particle image. This is a conservative
-two-frame estimate, **not a guarantee** against other vibration patterns;
+averaging empty-trap frames over the requested interval (five seconds by
+default). It subtracts the average from each sampled frame using signed values,
+applies the configured Gaussian blur, and sets a fixed positive threshold above
+the brightest positive residual in the configured ROI, with a small margin.
+Only a running average, the per-pixel maximum blurred frame and its frame
+indices are retained for the threshold diagnostic.
+Both detection and tracking use this same value instead of recalculating a
+threshold from each particle image. This within-window estimate is **not a
+guarantee** against slower drift or other vibration patterns;
 verify that known empty frames show no detections and faint real streaks remain
-visible. Changing the configured blur or ROI requires recalibration. Changing
+visible. Existing settings with two-frame (`separation_seconds`) metadata require
+recalibration before detection. Changing the configured blur or ROI requires recalibration. Changing
 camera exposure or gain also requires new calibration; the software does not
 yet detect manual camera setting changes made by other Igor procedures.
 The default JSON has no calibrated threshold until Igor runs calibration, so

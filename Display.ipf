@@ -9,6 +9,7 @@ Function TrapDisplay_Init()
     Make/O/D/N=(1,1) root:TrapSingle:liveRawPreview
     Make/O/D/N=(1,1) root:TrapSingle:livePreview
     Make/O/D/N=(1,1) root:TrapSingle:backgroundPreview
+    Make/O/D/N=(1,1) root:TrapSingle:calibrationPeakPreview
     Wave difference = root:TrapSingle:livePreview
     difference = NaN
     Make/O/D/N=(0) root:TrapSingle:redX, root:TrapSingle:redY
@@ -32,7 +33,9 @@ Function TrapDisplay_Init()
     DoWindow/K TrapSingleLive
     DoWindow/K TrapSingleLiveSubtracted
     DoWindow/K TrapSingleBackground
+    DoWindow/K TrapSingleCalibrationPeak
     TrapDisplay_RefreshBackground()
+    TrapDisplay_RefreshCalibrationPeak()
 End
 
 // Both previews read one sequence wave; neither touches the analysis input.
@@ -76,6 +79,40 @@ Function TrapDisplay_ShowBackground()
     if (!V_flag)
         NewImage/N=TrapSingleBackground root:TrapSingle:backgroundPreview
     endif
+    DoUpdate
+    return 0
+End
+
+// This is a composite of per-pixel maxima, not one particular camera frame.
+Function TrapDisplay_RefreshCalibrationPeak()
+    Wave preview = root:TrapSingle:calibrationPeakPreview
+    NVAR diagnosticReady = root:TrapSingle:calibrationDiagnosticReady
+    Wave/Z peak = root:TrapSingle:calibrationPeakResidual
+    if (!diagnosticReady || !WaveExists(peak) || WaveDims(peak) != 2)
+        Redimension/N=(1,1) preview
+        preview = NaN
+        DoUpdate
+        return 0
+    endif
+    Redimension/N=(DimSize(peak, 0), DimSize(peak, 1)) preview
+    preview = peak[p][q]
+    DoUpdate
+    return 0
+End
+
+Function TrapDisplay_ShowCalibrationPeak()
+    NVAR diagnosticReady = root:TrapSingle:calibrationDiagnosticReady
+    if (!diagnosticReady)
+        Print "No successful background calibration diagnostic is available."
+        return -1
+    endif
+    TrapDisplay_RefreshCalibrationPeak()
+    DoWindow TrapSingleCalibrationPeak
+    if (!V_flag)
+        NewImage/N=TrapSingleCalibrationPeak root:TrapSingle:calibrationPeakPreview
+    endif
+    Wave info = root:TrapSingle:calibrationPeakInfo
+    Printf "Calibration peak: %g at (x=%d, y=%d), frame %d (1-based).\r", info[3], info[0], info[1], info[2]
     DoUpdate
     return 0
 End

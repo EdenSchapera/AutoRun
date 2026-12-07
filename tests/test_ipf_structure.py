@@ -50,12 +50,11 @@ class ProcedureStructureTests(unittest.TestCase):
         control = self.sources["ExperimentControl.ipf"]
         load = control.split("Function ExC_LoadUntilDetected()", 1)[1].split("\nEnd", 1)[0]
         capture = control.split("Function ExC_Capture(mode)", 1)[1].split("\nEnd", 1)[0]
-        self.assertLess(load.index("backgroundReady = 0"), load.index("TrapImage_SaveBackground()"))
-        self.assertLess(load.index("ExC_CaptureRawTop()"), load.index("TrapImage_SaveBackground()"))
-        self.assertLess(load.index("TrapImage_SaveBackground()"), load.index("loadPart(); AbortOnRTE"))
-        first_background = load.index("TrapImage_SaveBackground()")
-        retry_background = load.index("TrapImage_SaveBackground()", first_background + 1)
-        self.assertEqual(load.count("TrapImage_SaveBackground()"), 2)
+        self.assertLess(load.index("backgroundReady = 0"), load.index("ExC_RefreshBackground()"))
+        self.assertLess(load.index("ExC_RefreshBackground()"), load.index("loadPart(); AbortOnRTE"))
+        first_background = load.index("ExC_RefreshBackground()")
+        retry_background = load.index("ExC_RefreshBackground()", first_background + 1)
+        self.assertEqual(load.count("ExC_RefreshBackground()"), 2)
         self.assertLess(load.index("if (minCount >= 1)"), retry_background)
         self.assertLess(retry_background, load.index("loadPart(); AbortOnRTE"))
         self.assertIn("for (i = 0; i < 3; i += 1)", load)
@@ -270,7 +269,7 @@ class ProcedureStructureTests(unittest.TestCase):
         self.assertIn("rgb(grayY)=(30000,30000,30000)", view)
         self.assertIn("AppendToGraph/W=TrapSingleView/T=top killY vs killX", view)
 
-    def test_calibration_snaps_do_not_claim_a_run_and_failed_loads_dump_before_background(self):
+    def test_calibration_average_do_not_claim_a_run_and_failed_loads_dump_before_background(self):
         control = self.sources["ExperimentControl.ipf"]
         processing = self.sources["ImageProcessing.ipf"]
 
@@ -278,22 +277,33 @@ class ProcedureStructureTests(unittest.TestCase):
             return source.split(f"Function {name}(", 1)[1].split("\nEnd", 1)[0]
 
         calibration = body("ExC_CalibrateBackground")
-        self.assertEqual(calibration.count("ExC_CaptureRawTop()"), 2)
-        self.assertLess(calibration.index("Duplicate/O root:myImageWave"),
-                        calibration.index("ExC_LiveSleep(20)"))
-        self.assertLess(calibration.index("ExC_LiveSleep(20)"),
-                        calibration.index("TrapImage_CalibrateBackground()"))
-        self.assertLess(calibration.index("TrapImage_CalibrateBackground()"),
-                        calibration.index("TrapImage_SaveBackground()"))
+        self.assertIn("Function ExC_CalibrateBackground([calibrationSeconds])", control)
+        self.assertIn("ParamIsDefault(calibrationSeconds)", calibration)
+        self.assertIn("calibrationSeconds = 5", calibration)
+        self.assertIn("calibrationSeconds <= 0", calibration)
+        self.assertIn("return ExC_CollectBackground(calibrationSeconds, 1)", calibration)
+        collect = body("ExC_CollectBackground")
+        self.assertLess(collect.index("ExC_SuspendLiveForSnap()"),
+                        collect.index("takeone(); AbortOnRTE"))
+        self.assertLess(collect.index("TrapImage_AddBackgroundFrame()"),
+                        collect.index("TrapImage_FinishBackgroundCollection("))
+        self.assertLess(collect.index("TrapImage_CancelBackgroundCollection()"),
+                        collect.index("ExC_ResumeLive()"))
+        self.assertIn("elapsed < seconds", collect)
+        self.assertIn("count < 2", collect)
+        self.assertNotIn("ExC_BeginRunIfIdle()", collect)
         self.assertNotIn("ExC_BeginRunIfIdle()", body("ExC_CaptureRawTop"))
         self.assertIn("ExC_BeginRunIfIdle()", body("ExC_Capture"))
-        self.assertIn("trap_bridge.calibrate_wave(", body("TrapImage_CalibrateBackground", processing))
+        self.assertIn("trap_bridge.begin_background_collection(",
+                      body("TrapImage_BeginBackgroundCollection", processing))
+        self.assertIn("trap_bridge.finish_background_collection(",
+                      body("TrapImage_FinishBackgroundCollection", processing))
         self.assertIn("if (!calibrationReady)", body("TrapImage_Detect", processing))
         self.assertIn("if (!calibrationReady)", body("TrapImage_AnalyzeTracked", processing))
         load = body("ExC_LoadUntilDetected")
         self.assertLess(load.index("if (minCount >= 1)"), load.index("ExC_DumpAndRestore(2)"))
-        self.assertLess(load.index("ExC_DumpAndRestore(2)"), load.rindex("TrapImage_SaveBackground()"))
-        self.assertLess(load.rindex("TrapImage_SaveBackground()"),
+        self.assertLess(load.index("ExC_DumpAndRestore(2)"), load.rindex("ExC_RefreshBackground()"))
+        self.assertLess(load.rindex("ExC_RefreshBackground()"),
                         load.index("loadPart(); AbortOnRTE"))
 
     def test_background_view_refreshes_and_failed_stream_start_releases_buffer(self):
@@ -304,8 +314,9 @@ class ProcedureStructureTests(unittest.TestCase):
             return source.split(f"Function {name}(", 1)[1].split("\nEnd", 1)[0]
 
         load = body("ExC_LoadUntilDetected", control)
-        self.assertLess(load.index("TrapImage_SaveBackground()"),
-                        load.index("TrapDisplay_RefreshBackground()"))
+        self.assertIn("return ExC_CollectBackground(5, 0)", body("ExC_RefreshBackground", control))
+        self.assertLess(body("ExC_CollectBackground", control).index("TrapImage_FinishBackgroundCollection("),
+                        body("ExC_CollectBackground", control).index("TrapDisplay_RefreshBackground()"))
         self.assertIn("TrapDisplay_ShowBackground()", body("ExC_ShowBackground", control))
         self.assertIn("NewImage/N=TrapSingleBackground root:TrapSingle:backgroundPreview",
                       body("TrapDisplay_ShowBackground", display))
@@ -321,6 +332,32 @@ class ProcedureStructureTests(unittest.TestCase):
         self.assertGreater(resume.rindex("ExC_ReleaseSequenceBuffer()"), resume.index("streamStart(); AbortOnRTE"))
         self.assertIn("requested = 0", resume)
         self.assertIn("return ExC_ReleaseSequenceBuffer()", body("ExC_SuspendLiveForSnap", control))
+
+    def test_calibration_peak_diagnostic_is_published_only_on_success(self):
+        control = self.sources["ExperimentControl.ipf"]
+        processing = self.sources["ImageProcessing.ipf"]
+        display = self.sources["Display.ipf"]
+
+        def body(name, source):
+            return source.split(f"Function {name}(", 1)[1].split("\nEnd", 1)[0]
+
+        calibrate = body("ExC_CalibrateBackground", control)
+        self.assertLess(calibrate.index("diagnosticReady = 0"),
+                        calibrate.index("ExC_CollectBackground("))
+        self.assertIn("TrapDisplay_ShowCalibrationPeak()",
+                      body("ExC_ShowCalibrationPeak", control))
+        finish = body("TrapImage_FinishBackgroundCollection", processing)
+        self.assertLess(finish.index("trap_bridge.background_diagnostics()"),
+                        finish.index("trap_bridge.save_background_threshold("))
+        self.assertLess(finish.index("trap_bridge.save_background_threshold("),
+                        finish.index("diagnosticReady = 1"))
+        self.assertIn("root:TrapSingle:calibrationPeakResidual", finish)
+        self.assertIn("root:TrapSingle:calibrationPeakInfo", finish)
+        show = body("TrapDisplay_ShowCalibrationPeak", display)
+        self.assertIn("if (!diagnosticReady)", show)
+        self.assertIn("root:TrapSingle:calibrationPeakPreview", show)
+        self.assertIn("preview = peak[p][q]",
+                      body("TrapDisplay_RefreshCalibrationPeak", display))
 
     def test_run_resets_use_explicit_ownership_and_leave_hardware_alone(self):
         control = self.sources["ExperimentControl.ipf"]

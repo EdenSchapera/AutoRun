@@ -9,7 +9,7 @@ Importing this module outside Igor is safe for offline testing.
 import numpy as np
 from datetime import datetime, timezone
 
-from streak_detection import calibrate_empty_difference, detect_with_settings
+from streak_detection import _prepare_image, detect_with_settings
 from config.detection_config import SETTINGS_PATH, load_settings, save_calibration
 from track_streaks import load_tracking_settings, track_regions
 from detect_and_track import DEFAULT_TRACKING_SETTINGS
@@ -29,33 +29,134 @@ NO_TARGET, TARGET_OK, TARGET_LOST, TARGET_AMBIGUOUS = 0, 1, -1, -2
 META_SIZE = 9
 
 
-def calibrate_array(first_xy, second_xy, settings=None, settings_path=SETTINGS_PATH):
-    """Calibrate from two independent empty-trap Igor frames, 20 seconds apart."""
-    first = np.asarray(first_xy)
-    second = np.asarray(second_xy)
-    if (first.ndim != 2 or first.shape != second.shape
-            or min(first.shape) < 1):
-        raise ValueError("Calibration requires two nonempty, equally sized 2D camera frames.")
-    cfg = settings if settings is not None else load_settings(settings_path, allow_stale=True)
-    # Convert before subtraction: unsigned camera pixels otherwise wrap below zero.
-    difference_yx = (second.astype(np.float64) - first.astype(np.float64)).T
-    threshold, noise_peak = calibrate_empty_difference(difference_yx, cfg)
-    save_calibration(
-        threshold, settings_path, calibrated_at=datetime.now(timezone.utc).isoformat(),
-        noise_peak=noise_peak, image_size_xy=list(first.shape),
-        gaussian_sigma=cfg["gaussian_sigma"], roi_enabled=cfg["roi_enabled"],
-        roi_ymin=cfg["roi_ymin"], roi_ymax=cfg["roi_ymax"],
-        camera="top", separation_seconds=20,
-    )
-    return threshold
+class BackgroundCollection:
+    """Bounded-memory average and blank-frame noise estimate in Igor [x, y] order."""
+
+    def __init__(self, calibrate=True, settings=None, settings_path=SETTINGS_PATH):
+        self.calibrate = bool(calibrate)
+        self.settings_path = settings_path
+        self.settings = (settings if settings is not None
+                         else load_settings(settings_path, allow_stale=True)) if calibrate else None
+        self.mean = None
+        self.max_blurred = None
+        self.max_frame_index = None
+        self.count = 0
+        self.threshold = None
+        self.noise_peak = None
+        self.peak_xy = None
+        self.peak_frame_index = None
+        self.peak_residual_xy = None
+
+    def add(self, frame_xy):
+        frame = np.asarray(frame_xy)
+        if (frame.ndim != 2 or min(frame.shape) < 1
+                or not np.issubdtype(frame.dtype, np.number)
+                or not np.isfinite(frame).all()):
+            raise ValueError("Background requires finite, nonempty 2D camera frames.")
+        if self.mean is not None and frame.shape != self.mean.shape:
+            raise ValueError("Background frames must be equally sized.")
+        frame = frame.astype(np.float64)
+        if self.calibrate:
+            blurred, _ = _prepare_image(
+                frame.T, self.settings["gaussian_sigma"], self.settings["roi_enabled"],
+                250, self.settings["roi_ymin"], self.settings["roi_ymax"])
+            if self.max_blurred is None:
+                self.max_blurred = blurred.copy()
+                self.max_frame_index = np.ones(blurred.shape, dtype=np.int32)
+            else:
+                higher = blurred > self.max_blurred
+                self.max_frame_index[higher] = self.count + 1
+                np.maximum(self.max_blurred, blurred, out=self.max_blurred)
+        self.count += 1
+        if self.mean is None:
+            self.mean = frame.copy()
+        else:
+            self.mean += (frame - self.mean) / self.count
+
+    def finish(self, duration_seconds, elapsed_seconds):
+        if (not np.isfinite(duration_seconds) or duration_seconds <= 0
+                or not np.isfinite(elapsed_seconds) or elapsed_seconds <= 0
+                or self.count < 2):
+            raise ValueError("Background collection needs a positive duration and at least two frames.")
+        if self.calibrate:
+            blurred_mean, roi_mask = _prepare_image(
+                self.mean.T, self.settings["gaussian_sigma"], self.settings["roi_enabled"],
+                250, self.settings["roi_ymin"], self.settings["roi_ymax"])
+            # Gaussian blur is linear. The per-pixel maximum of blurred frames
+            # minus blurred(mean) equals the largest signed residual at that pixel.
+            residual = self.max_blurred - blurred_mean
+            # The same blurred signed residual used to set the threshold.
+            # Outside-ROI maxima cannot be the reported calibration peak.
+            y, x = np.unravel_index(
+                np.argmax(np.where(roi_mask, residual, -np.inf)), residual.shape)
+            self.noise_peak = float(residual[y, x])
+            self.peak_xy = (int(x), int(y))
+            self.peak_frame_index = int(self.max_frame_index[y, x])
+            self.peak_residual_xy = np.where(roi_mask, residual, np.nan).T.copy()
+            self.threshold = max(1.0, 1.1 * max(self.noise_peak, 0) + 1.0)
+        return self.mean.copy(), np.array([self.threshold if self.calibrate else 0.0])
+
+    def diagnostics(self):
+        if not self.calibrate or self.peak_xy is None:
+            raise ValueError("Finish calibration before reading its peak residual.")
+        return self.peak_residual_xy.copy(), np.array([
+            self.peak_xy[0], self.peak_xy[1], self.peak_frame_index,
+            self.noise_peak,
+        ], dtype=np.float64)
+
+    def save_threshold(self, duration_seconds, elapsed_seconds):
+        if not self.calibrate or self.threshold is None:
+            raise ValueError("Finish calibration before saving its threshold.")
+        save_calibration(
+            self.threshold, self.settings_path,
+            calibrated_at=datetime.now(timezone.utc).isoformat(),
+            noise_peak=self.noise_peak, image_size_xy=list(self.mean.shape),
+            gaussian_sigma=self.settings["gaussian_sigma"],
+            roi_enabled=self.settings["roi_enabled"],
+            roi_ymin=self.settings["roi_ymin"], roi_ymax=self.settings["roi_ymax"],
+            camera="top", duration_seconds=float(duration_seconds),
+            elapsed_seconds=float(elapsed_seconds), frame_count=self.count,
+            peak_xy=list(self.peak_xy), peak_frame_index=self.peak_frame_index,
+        )
 
 
-def calibrate_wave(first_path, second_path):
-    """Read named Igor waves and save one calibrated threshold to settings JSON."""
+_background_collection = None
+
+
+def begin_background_collection(calibrate=True):
+    global _background_collection
+    _background_collection = BackgroundCollection(calibrate=calibrate)
+
+
+def add_background_wave(path):
     import igorpro
 
-    return calibrate_array(igorpro.wave(first_path).asarray(),
-                           igorpro.wave(second_path).asarray())
+    if _background_collection is None:
+        raise ValueError("Background collection has not started.")
+    _background_collection.add(igorpro.wave(path).asarray())
+
+
+def finish_background_collection(duration_seconds, elapsed_seconds):
+    if _background_collection is None:
+        raise ValueError("Background collection has not started.")
+    return _background_collection.finish(duration_seconds, elapsed_seconds)
+
+
+def background_diagnostics():
+    if _background_collection is None:
+        raise ValueError("Background collection has not started.")
+    return _background_collection.diagnostics()
+
+
+def save_background_threshold(duration_seconds, elapsed_seconds):
+    if _background_collection is None:
+        raise ValueError("Background collection has not started.")
+    _background_collection.save_threshold(duration_seconds, elapsed_seconds)
+
+
+def cancel_background_collection():
+    global _background_collection
+    _background_collection = None
 
 
 def _igor_detection_settings():
