@@ -7,7 +7,7 @@
 
 constexpr uint8_t SERVO_PIN = 10;
 constexpr uint8_t SOLENOID_PIN = 5;
-constexpr uint8_t VALVE_PIN = 6;
+constexpr uint8_t VALVE_PIN = 2;
 constexpr unsigned long BAUD_RATE = 9600;
 constexpr unsigned long MAX_VALVE_DURATION_US = 4000000000UL; // 4000 seconds
 
