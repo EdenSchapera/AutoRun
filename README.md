@@ -152,8 +152,10 @@ as signed `current - background` in `root:TrapSingle:subtractedTopImage`,
 including isolation and balance frames. Each loading check takes three frames,
 one second apart, and succeeds only if all three contain more than one
 detected particle. Otherwise, the controller commands a 2-second dump,
-captures a fresh background, then shakes and pulses the loader. It makes up to
-ten loader pulses; after an unsuccessful last pulse it dumps before stopping.
+captures a fresh background, then pulses the valve and shaker together. Before
+the first pulse and before each sixth pulse, it shakes for 3 seconds at 30 Hz.
+It makes up to ten loader pulses; after an unsuccessful last pulse it dumps
+before stopping.
 It never dumps after a successful loading check. Command success is not a
 sensor-based confirmation of emptiness; review the saved background if physical
 dumping is uncertain. Do not capture a background with particles still present.
@@ -250,11 +252,13 @@ from the Igor command line:
 | `takeone()` | Capture a single image into `myImageWave`. |
 | `streamStart()` / `streamStop()` | Start or stop sequence acquisition. |
 | `CreateStreamPanel()` | Open a panel with play and pause controls. |
-| `loadPart()` | Trigger the particle loader once. |
+| `loadPart([durationMs])` | Trigger one valve-and-shaker pulse at 30 Hz (default 200 ms); accepts a whole-millisecond duration from 34 to 4,000,000 ms. Pre-shakes for 3 seconds at 30 Hz before the first pulse and each sixth pulse. |
 | `autoLoadPart()` | Repeat loading and image detection until an object is found or 20 attempts have been made. Returns 1 on detection and 0 at the limit. |
 | `checkSideCamSettings()` | Print the current camera exposure and gain. |
 
 `autoLoadPart()` makes at most 20 loading attempts per call.
+The loader pre-shake count persists across direct `loadPart()` calls and resets
+at the start of each experiment loading cycle.
 
 ## Voltage control and image analysis
 

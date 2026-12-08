@@ -707,6 +707,8 @@ Function ExC_LoadUntilDetected()
     TrapDisplay_RefreshBackground()
 
     attempts = 0
+    // Start each loading cycle with a fresh loader pre-shake schedule.
+    Variable/G root:loadPartAttempts = 0
 
     Variable count, i
     Variable minCount
@@ -763,8 +765,6 @@ Function ExC_LoadUntilDetected()
         TrapDisplay_RefreshBackground()
         try
             Print "Loading"
-            shakePart(); AbortOnRTE
-            ExC_LiveSleep(2)
             loadPart(); AbortOnRTE
         catch
             // Only handle runtime errors here. Let user aborts and other aborts stop execution.

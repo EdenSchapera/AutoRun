@@ -52,34 +52,36 @@ Function streamStop()
 	MMC_StopSequenceAcquisition
 End
 
-Function loadPart()
-    NVAR/Z savedAngle = root:loadPartServoAngle
-    Variable resetServo = !NVAR_Exists(savedAngle)
-    Variable dec_amount = 180
-
-    if (resetServo)
-        Variable/G root:loadPartServoAngle = 180
+// One valve-and-shaker pulse. The Arduino controls pulse timing.
+// A pre-shake runs before the first load and before each sixth load.
+Function loadPart([durationMs])
+    Variable durationMs
+    if (ParamIsDefault(durationMs))
+        durationMs = 200
     endif
-    NVAR angle = root:loadPartServoAngle
-
-    if (angle - dec_amount < 0)
-        resetServo = 1
+    // At 30 Hz, a valshake pulse needs at least one full period.
+    if (numtype(durationMs) != 0 || durationMs < 34 || durationMs > 4000000 || durationMs != round(durationMs))
+        Print "Load duration must be a whole number of milliseconds between 34 and 4000000."
+        return -1
     endif
 
+    NVAR/Z savedAttempts = root:loadPartAttempts
+    if (!NVAR_Exists(savedAttempts))
+        Variable/G root:loadPartAttempts = 0
+    endif
+    NVAR attempts = root:loadPartAttempts
+
+    if (mod(attempts, 5) == 0)
+        shakePart()
+        Sleep/S 3
+    endif
+
+    String command
+    sprintf command, "valshake:m%d,f30\n", durationMs
     VDTOperationsPort2 COM5
     VDT2 killio
-
-    if (resetServo)
-        VDTWrite2 /P=COM5 "drop:180.00,90\n"
-        Sleep/S 1.5
-        angle = 180
-    endif
-
-    Variable nextAngle = angle - dec_amount
-    String command
-    sprintf command, "drop:%.0f\n", nextAngle
     VDTWrite2 /P=COM5 command
-    angle = nextAngle
+    attempts += 1
 End
 
 // The COM5 controller times this actuation; do not sleep for duration here.
@@ -88,7 +90,7 @@ Function shakePart()
 
     VDTOperationsPort2 COM5
     VDT2 killio
-    VDTWrite2 /P = COM5 "shake:30,2\n"
+    VDTWrite2 /P = COM5 "shake:30,3\n"
 End
 
 Function setV2(voltage)

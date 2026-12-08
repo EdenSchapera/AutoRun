@@ -67,6 +67,29 @@ class ProcedureStructureTests(unittest.TestCase):
         self.assertLess(capture.index("TrapImage_SubtractBackground()"),
                         capture.index("TrapImage_AnalyzeTracked()"))
 
+    def test_loader_uses_timed_valve_and_shaker_with_periodic_pre_shake(self):
+        hardware = (ROOT / "Hardware.ipf").read_text(encoding="utf-8")
+        loader = hardware.split("Function loadPart([durationMs])", 1)[1].split("\nEnd", 1)[0]
+        shaker = hardware.split("Function shakePart()", 1)[1].split("\nEnd", 1)[0]
+        control = self.sources["ExperimentControl.ipf"]
+        load = control.split("Function ExC_LoadUntilDetected()", 1)[1].split("\nEnd", 1)[0]
+
+        self.assertIn("if (ParamIsDefault(durationMs))", loader)
+        self.assertIn("durationMs = 200", loader)
+        self.assertIn("durationMs < 34 || durationMs > 4000000", loader)
+        self.assertIn("durationMs != round(durationMs)", loader)
+        self.assertIn("if (mod(attempts, 5) == 0)", loader)
+        self.assertLess(loader.index("shakePart()"), loader.index("Sleep/S 3"))
+        self.assertLess(loader.index("Sleep/S 3"), loader.index('sprintf command, "valshake:m%d,f30\\n", durationMs'))
+        self.assertLess(loader.index("VDTOperationsPort2 COM5"), loader.index("VDTWrite2 /P=COM5 command"))
+        self.assertLess(loader.index("VDTWrite2 /P=COM5 command"), loader.index("attempts += 1"))
+        self.assertNotIn("drop:", loader)
+        self.assertNotIn("loadPartServoAngle", loader)
+        self.assertIn('VDTWrite2 /P = COM5 "shake:30,3\\n"', shaker)
+        self.assertLess(load.index("Variable/G root:loadPartAttempts = 0"),
+                        load.index("loadPart(); AbortOnRTE"))
+        self.assertNotIn("shakePart()", load)
+
     def test_processing_tracking_and_top_display_share_signed_subtracted_wave(self):
         processing = self.sources["ImageProcessing.ipf"]
         display = self.sources["Display.ipf"]
